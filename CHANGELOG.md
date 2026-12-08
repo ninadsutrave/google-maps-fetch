@@ -1,5 +1,11 @@
 # google-maps-fetch
 
+## 0.2.1
+
+### Patch Changes
+
+- a85e68c: Also published on JSR as `@ninadsutrave/google-maps-fetch` (`deno add jsr:@ninadsutrave/google-maps-fetch`). Public functions now have explicit return types, which JSR needs for fast type checking; the types themselves are unchanged.
+
 ## 0.2.0
 
 ### Minor Changes
