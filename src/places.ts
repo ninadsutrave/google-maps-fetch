@@ -10,6 +10,7 @@ import type {
   SearchTextRequest,
   SearchTextResponse,
 } from './types'
+import { skuFor, withPlacesPrefix } from './sku'
 import { newSessionToken } from './util'
 
 const base = 'https://places.googleapis.com/v1'
@@ -38,13 +39,34 @@ export function createPlaces(send: Send) {
   const get = (
     id: string,
     { fields = placeFields, languageCode, regionCode, sessionToken, ...call }: FieldOptions & GetPlaceOptions = {},
-  ) => send<Place>({ method: 'GET', url: `${base}/${placePath(id)}`, query: { languageCode, regionCode, sessionToken }, fields }, call)
+  ) =>
+    send<Place>(
+      {
+        method: 'GET',
+        url: `${base}/${placePath(id)}`,
+        query: { languageCode, regionCode, sessionToken },
+        fields,
+        sku: skuFor('get', fields),
+      },
+      call,
+    )
 
-  const searchText = (request: SearchTextRequest, { fields = searchTextFields, ...call }: FieldOptions = {}) =>
-    send<SearchTextResponse>({ method: 'POST', url: `${base}/places:searchText`, body: request, fields }, call)
+  // plain names such as "id" get the places. prefix these two endpoints need
+  const searchText = (request: SearchTextRequest, { fields = searchTextFields, ...call }: FieldOptions = {}) => {
+    const mask = withPlacesPrefix(fields)
+    return send<SearchTextResponse>(
+      { method: 'POST', url: `${base}/places:searchText`, body: request, fields: mask, sku: skuFor('searchText', mask) },
+      call,
+    )
+  }
 
-  const searchNearby = (request: SearchNearbyRequest, { fields = searchNearbyFields, ...call }: FieldOptions = {}) =>
-    send<SearchNearbyResponse>({ method: 'POST', url: `${base}/places:searchNearby`, body: request, fields }, call)
+  const searchNearby = (request: SearchNearbyRequest, { fields = searchNearbyFields, ...call }: FieldOptions = {}) => {
+    const mask = withPlacesPrefix(fields)
+    return send<SearchNearbyResponse>(
+      { method: 'POST', url: `${base}/places:searchNearby`, body: request, fields: mask, sku: skuFor('searchNearby', mask) },
+      call,
+    )
+  }
 
   /** A short-lived image URL for a photo name from place.photos[].name */
   const photo = (name: string, { maxWidthPx, maxHeightPx, ...call }: CallOptions & { maxWidthPx?: number; maxHeightPx?: number } = {}) =>

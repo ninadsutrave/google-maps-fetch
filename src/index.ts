@@ -23,7 +23,17 @@ export function createClient(options: ClientOptions) {
 
 export type MapsClient = ReturnType<typeof createClient>
 
-export { MapsError, type CallOptions, type ClientOptions, type FetchLike, type FieldOptions, type Request as MapsRequest } from './http'
+export {
+  MapsError,
+  type CallOptions,
+  type ClientOptions,
+  type FetchLike,
+  type FieldOptions,
+  type Request as MapsRequest,
+  type RequestInfo,
+  type ResponseInfo,
+} from './http'
+export { skuFor, type PlacesMethod, type PlacesSku } from './sku'
 export { placeFields, searchNearbyFields, searchTextFields, type PlaceSession, type Places } from './places'
 export { matrixFields, routeFields, type Routes } from './routes'
 export { newSessionToken, seconds, toLatLng, toWaypoint } from './util'

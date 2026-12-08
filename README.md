@@ -22,7 +22,7 @@ const { routes } = await maps.routes.compute({ origin: 'Paris', destination: 'Am
 ## Why
 
 - **The legacy APIs are closing to new projects.** Places API (Legacy), Directions API (Legacy) and Distance Matrix API (Legacy) are hidden from new projects and left out of new API keys, and Google says that since October 2026 they can no longer be enabled for new Google Cloud projects. `@googlemaps/google-maps-services-js` calls those APIs, so on a project without them it gets `REQUEST_DENIED` with "You're calling a legacy API, which is not enabled for your project".
-- **Google's replacements are heavy.** The official clients for the new APIs (`@googlemaps/places`, `@googlemaps/routing`) are built on gRPC. Installing those two adds 37 MB to `node_modules`. `google-maps-fetch` is about 4.4 kB gzipped, and the compat layer about 12 kB.
+- **Google's replacements are heavy.** The official clients for the new APIs (`@googlemaps/places`, `@googlemaps/routing`) are built on gRPC. Installing those two adds 37 MB to `node_modules`. `google-maps-fetch` is about 5.8 kB gzipped, and the compat layer about 12 kB.
 - **It runs where your code runs.** It only needs `fetch`, `AbortController` and `crypto.randomUUID`. It's tested on Node 20, 22, 24 and 26. Before release, the same build was run in Bun, Deno, Cloudflare's `workerd` and Vercel's Edge Runtime.
 
 ## Install
@@ -180,10 +180,27 @@ Google bills Place Details and searches by the most expensive field you ask for,
 | :-------------------- | :--------------------------------------------------------------- | :------------------------------------------------------------------------------------------- |
 | `places.get`          | `id, formattedAddress, location`                                 | Essentials                                                                                   |
 | `places.searchText`   | `places.id, displayName, formattedAddress, location`, page token | Pro                                                                                          |
-| `places.searchNearby` | `places.id, displayName, formattedAddress, location, types`      | Pro                                                                                          |
+| `places.searchNearby` | `places.id, displayName, formattedAddress, location, types`      | Pro (Nearby Search has no cheaper tier)                                                      |
 | `places.autocomplete` | everything (no mask)                                             | Session-based ([see Google](https://developers.google.com/maps/billing-and-pricing/pricing)) |
 | `routes.compute`      | distance, duration, polyline, localized text                     | Set by the request (traffic, waypoints), not the fields                                      |
 | `routes.matrix`       | indexes, status, condition, distance, durations, localized text  | Set by the request                                                                           |
+
+`searchText` and `searchNearby` take the same plain names as `get` (`['id', 'displayName']`) and add the `places.` prefix their field masks need. Names that already have it are left alone.
+
+To see what a mask costs before you send it, `skuFor` returns its billing tier from Google's field tables:
+
+```ts
+import { skuFor } from 'google-maps-fetch'
+
+skuFor('get', ['id', 'formattedAddress', 'location']) // 'Essentials'
+skuFor('get', ['displayName']) // 'Pro'
+skuFor('searchText', ['id', 'rating']) // 'Enterprise'
+skuFor('searchNearby', ['id']) // 'Pro'
+```
+
+The tiers are `'Essentials IDs Only'`, `'Essentials'`, `'Pro'`, `'Enterprise'` and `'Enterprise + Atmosphere'`. A field it doesn't know, or `*`, counts as the top tier, so a mask never looks cheaper than it is. The same tier is passed to [`onRequest`](#watching-requests) for every Places call.
+
+### Autocomplete sessions
 
 Use `places.session()` for autocomplete. It sends one session token with every keystroke and with the details call that ends the session. What Google then charges depends on the fields that details call asks for ([session pricing](https://developers.google.com/maps/documentation/places/web-service/session-pricing)):
 
@@ -193,6 +210,30 @@ Use `places.session()` for autocomplete. It sends one session token with every k
 
 So for a box that only needs an address and coordinates, the default is the cheapest. If you need a display name or more, one details call at the top tier buys free autocomplete.
 
+### Sessions on a server
+
+`places.session()` keeps the token in memory, which works inside one process. Behind an API route, an edge function or a serverless function, each keystroke is usually a separate request, and nothing carries over between them. There the browser should hold the token: it makes one when the user starts typing, sends it with every autocomplete request and with the selection, and makes a new one after a place is picked. The server passes it through:
+
+```ts
+// browser
+let sessionToken = crypto.randomUUID()
+const suggest = (input: string) => fetch('/api/places/suggest', { method: 'POST', body: JSON.stringify({ input, sessionToken }) })
+const select = async (placeId: string) => {
+  const res = await fetch('/api/places/select', { method: 'POST', body: JSON.stringify({ placeId, sessionToken }) })
+  sessionToken = crypto.randomUUID() // the selection ended this session
+  return res.json()
+}
+
+// server
+const { input, sessionToken } = await request.json()
+const { suggestions = [] } = await maps.places.autocomplete({ input, sessionToken })
+
+const { placeId, sessionToken } = await request.json()
+const place = await maps.places.get(placeId, { sessionToken }) // ends the session
+```
+
+Use the same token for the autocomplete calls and the `get` that ends them, and a new one for the next search. Google bills a token that is reused after `get`, or never ended with one, request by request.
+
 ## Options
 
 ```ts
@@ -200,12 +241,93 @@ createClient({
   key: '...', // required
   fetch, // default: globalThis.fetch
   timeout: 10_000, // ms per attempt; 0 waits as long as it takes
-  retries: 2, // extra attempts after a network error, timeout, 429 or 5xx
+  retries: 0, // extra attempts after a network error, timeout, 429 or 5xx
   headers: {}, // sent with every request
+  onRequest, // called before every attempt; see below
+  onResponse, // called after every attempt
 })
 ```
 
-Every method also takes `{ signal, timeout }`, and the field-masked ones take `fields`. Cancelling through `signal` is never retried. When Google answers with a `Retry-After` header, that wait is used instead of the backoff; if it asks for more than 30 seconds, the error is thrown straight away.
+Every method also takes `{ signal, timeout }`, and the field-masked ones take `fields`.
+
+### Retries
+
+Nothing is retried unless you set `retries`. **Each retry is a new request, and it can be billed:** after a timeout or a dropped connection, Google may already have answered the first attempt and charged for it. Retries also count against any quota or cap you keep yourself. If you turn them on, count them with `onRequest`, which gets the attempt number.
+
+With `retries` set, a network error, a timeout, a 429 or a 5xx is tried again after 250 ms, 500 ms, 1 s and so on. When Google answers with a `Retry-After` header, that wait is used instead; if it asks for more than 30 seconds, the error is thrown straight away. Cancelling through `signal` is never retried.
+
+### Watching requests
+
+`onRequest` runs before every attempt and `onResponse` after it, retries included. Use them to log calls, meter them against your own caps, or check them in tests, without wrapping `fetch`:
+
+```ts
+const maps = createClient({
+  key,
+  onRequest({ method, url, fields, sku, attempt }) {
+    // url has no key in it; sku is the billing tier, for places.get, searchText and searchNearby
+    if (sku && overDailyCap(sku)) throw new Error('daily Places cap reached') // the request isn't sent
+  },
+  onResponse({ url, status, ok, duration, attempt, error }) {
+    log({ url, status, ok, duration, attempt, code: error?.code })
+  },
+})
+```
+
+An error thrown in `onRequest` stops the request before it is sent, and it isn't retried. An error thrown in `onResponse` is passed to the caller. `status` is 0 when no response arrived (a timeout or a network error). A call cancelled through `signal` gets no `onResponse`.
+
+## Edge functions and workers
+
+The client only needs `fetch`, so it runs as is on edge platforms. Keep the key in the platform's secrets, not in code.
+
+### Supabase Edge Functions
+
+```ts
+// supabase/functions/place-search/index.ts
+// set the key with: supabase secrets set GOOGLE_MAPS_KEY=...
+import { createClient } from 'npm:google-maps-fetch'
+
+const maps = createClient({ key: Deno.env.get('GOOGLE_MAPS_KEY')! })
+
+Deno.serve(async (req) => {
+  const { input, sessionToken } = await req.json()
+  const { suggestions = [] } = await maps.places.autocomplete({ input, sessionToken })
+  return Response.json(suggestions)
+})
+```
+
+### Cloudflare Workers
+
+```ts
+// src/index.ts; set the key with: npx wrangler secret put GOOGLE_MAPS_KEY
+import { createClient } from 'google-maps-fetch'
+
+export default {
+  async fetch(request: Request, env: { GOOGLE_MAPS_KEY: string }) {
+    const maps = createClient({ key: env.GOOGLE_MAPS_KEY })
+    const { placeId, sessionToken } = (await request.json()) as { placeId: string; sessionToken?: string }
+    return Response.json(await maps.places.get(placeId, { sessionToken }))
+  },
+}
+```
+
+### Vercel Edge Functions (Next.js)
+
+```ts
+// app/api/route-time/route.ts; set GOOGLE_MAPS_KEY in the project's environment variables
+import { createClient } from 'google-maps-fetch'
+
+export const runtime = 'edge'
+
+const maps = createClient({ key: process.env.GOOGLE_MAPS_KEY! })
+
+export async function POST(req: Request) {
+  const { from, to } = await req.json()
+  const { routes = [] } = await maps.routes.compute({ origin: { address: from }, destination: { address: to } })
+  return Response.json({ duration: routes[0]?.duration })
+}
+```
+
+For autocomplete on any of these, pass the browser's session token through as in [Sessions on a server](#sessions-on-a-server).
 
 ## Errors
 
@@ -263,6 +385,7 @@ Requests take the same `params` and return `{ data, status, statusText, headers,
 - **`placesNearby` with keyword, name, price, open-now or a page token** runs a Text Search inside the circle, because Nearby Search (New) has none of those. That's a different billing SKU.
 - **Photos.** `photo_reference` in results is now a photo name (`places/.../photos/...`). `placePhoto` accepts those and returns an `ArrayBuffer`. Old-style references don't work.
 - **`findPlaceFromText`** returns one candidate, as the legacy API did.
+- **Retries.** Nothing is retried unless you pass `config: { retries }` (see [Retries](#retries)).
 - **Not supported:** `client_id` / URL signing, `enc:` polyline waypoints, and axios options other than `timeout`. Pass `config: { timeout, retries, headers }` to the constructor.
 
 ## Contributing

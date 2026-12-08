@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createClient, MapsError, placeFields, seconds, toWaypoint } from '../src'
+import { createClient, MapsError, placeFields, seconds, skuFor, toWaypoint, type RequestInfo, type ResponseInfo } from '../src'
 import { retryAfter } from '../src/http'
 import { googleError, hang, mockFetch, query } from './helpers'
 
@@ -229,14 +229,14 @@ describe('errors, retries and timeouts', () => {
 
   it('retries a 503 and succeeds', async () => {
     const { fetch } = mockFetch((_, i) => (i === 0 ? googleError(503, 'UNAVAILABLE', 'try again') : { body: { id: 'ok' } }))
-    const maps = createClient({ key: KEY, fetch })
+    const maps = createClient({ key: KEY, fetch, retries: 2 })
     expect(await maps.places.get('x')).toEqual({ id: 'ok' })
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it('takes its listeners off a shared signal once each attempt and wait is over', async () => {
     const { fetch } = mockFetch((_, i) => (i % 2 === 0 ? googleError(503, 'UNAVAILABLE', 'try again') : { body: {} }))
-    const maps = createClient({ key: KEY, fetch })
+    const maps = createClient({ key: KEY, fetch, retries: 2 })
     const { signal } = new AbortController()
     const added = vi.spyOn(signal, 'addEventListener')
     const removed = vi.spyOn(signal, 'removeEventListener')
@@ -271,7 +271,7 @@ describe('errors, retries and timeouts', () => {
     const { fetch } = mockFetch((_, i) =>
       i === 0 ? { ...googleError(429, 'RESOURCE_EXHAUSTED', 'Quota exceeded'), headers: { 'retry-after': '1' } } : { body: { id: 'ok' } },
     )
-    const maps = createClient({ key: KEY, fetch })
+    const maps = createClient({ key: KEY, fetch, retries: 1 })
     const started = Date.now()
     expect(await maps.places.get('x')).toEqual({ id: 'ok' })
     expect(Date.now() - started).toBeGreaterThanOrEqual(950)
@@ -304,7 +304,7 @@ describe('errors, retries and timeouts', () => {
 
   it('retries a network error', async () => {
     const { fetch } = mockFetch((_, i) => (i === 0 ? new TypeError('fetch failed') : { body: { id: 'ok' } }))
-    const maps = createClient({ key: KEY, fetch })
+    const maps = createClient({ key: KEY, fetch, retries: 2 })
     expect(await maps.places.get('x')).toEqual({ id: 'ok' })
   })
 
@@ -326,7 +326,7 @@ describe('errors, retries and timeouts', () => {
 
   it('a timeout is retried with a fresh timer', async () => {
     const { fetch } = mockFetch((call, i) => (i === 0 ? hang(call) : { body: { id: 'ok' } }))
-    const maps = createClient({ key: KEY, fetch, timeout: 30 })
+    const maps = createClient({ key: KEY, fetch, timeout: 30, retries: 1 })
     expect(await maps.places.get('x')).toEqual({ id: 'ok' })
     expect(fetch).toHaveBeenCalledTimes(2)
   })
@@ -352,7 +352,7 @@ describe('errors, retries and timeouts', () => {
 
   it('an abort during the backoff wait stops the retry', async () => {
     const { fetch } = mockFetch(() => googleError(503, 'UNAVAILABLE', 'busy'))
-    const maps = createClient({ key: KEY, fetch })
+    const maps = createClient({ key: KEY, fetch, retries: 2 })
     const controller = new AbortController()
     const pending = maps.places.get('x', { signal: controller.signal })
     setTimeout(() => controller.abort(new Error('stop')), 50)
@@ -405,5 +405,113 @@ describe('older JSON APIs', () => {
     const [b] = await maps.routes.matrix({ origins: ['A'], destinations: ['B'] }, { fields: 'originIndex, destinationIndex' })
     expect(a).toEqual({ distanceMeters: 1, originIndex: 0, destinationIndex: 0 })
     expect(b).toEqual({ distanceMeters: 1, originIndex: 0, destinationIndex: 0 })
+  })
+})
+
+describe('retries are off by default', () => {
+  it('does not retry a 503, a network error or a timeout unless asked', async () => {
+    for (const reply of [() => googleError(503, 'UNAVAILABLE', 'busy'), () => new TypeError('fetch failed'), hang]) {
+      const { fetch } = mockFetch(reply)
+      await expect(createClient({ key: KEY, fetch }).places.get('x', { timeout: 30 })).rejects.toBeInstanceOf(MapsError)
+      expect(fetch).toHaveBeenCalledTimes(1)
+    }
+  })
+})
+
+describe('onRequest and onResponse', () => {
+  it('report every attempt, with the field mask, its billing tier and the attempt number', async () => {
+    const requests: RequestInfo[] = []
+    const responses: ResponseInfo[] = []
+    const { fetch } = mockFetch((_, i) => (i === 0 ? googleError(503, 'UNAVAILABLE', 'busy') : { body: { id: 'ok' } }))
+    const maps = createClient({ key: KEY, fetch, retries: 1, onRequest: (r) => requests.push(r), onResponse: (r) => responses.push(r) })
+    await maps.places.get('abc', { fields: ['id', 'displayName'] })
+    const request = { method: 'GET', url: 'https://places.googleapis.com/v1/places/abc', fields: 'id,displayName', sku: 'Pro' }
+    expect(requests).toEqual([
+      { ...request, attempt: 0 },
+      { ...request, attempt: 1 },
+    ])
+    expect(responses).toEqual([
+      { ...request, attempt: 0, status: 503, ok: false, duration: expect.any(Number), error: expect.any(MapsError) },
+      { ...request, attempt: 1, status: 200, ok: true, duration: expect.any(Number) },
+    ])
+  })
+
+  it('leave the key out of the URL they report, and report a network error as status 0', async () => {
+    const responses: ResponseInfo[] = []
+    const { fetch } = mockFetch(() => new TypeError('fetch failed'))
+    const maps = createClient({ key: KEY, fetch, onResponse: (r) => responses.push(r) })
+    await expect(maps.geocode({ address: 'Pune' })).rejects.toMatchObject({ code: 'NETWORK_ERROR' })
+    expect(responses).toHaveLength(1)
+    expect(responses[0]).toMatchObject({ method: 'GET', status: 0, ok: false, attempt: 0, error: { code: 'NETWORK_ERROR' } })
+    expect(responses[0].url).not.toContain(KEY)
+    expect(responses[0].sku).toBeUndefined()
+  })
+
+  it('an error thrown in onRequest stops the request before it is sent, and is not retried', async () => {
+    const { fetch } = mockFetch()
+    const maps = createClient({
+      key: KEY,
+      fetch,
+      retries: 2,
+      onRequest: () => {
+        throw new Error('daily cap reached')
+      },
+    })
+    await expect(maps.places.get('x')).rejects.toThrow('daily cap reached')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('an error thrown in onResponse goes to the caller and is not retried', async () => {
+    const { fetch } = mockFetch(() => googleError(503, 'UNAVAILABLE', 'busy'))
+    const maps = createClient({
+      key: KEY,
+      fetch,
+      retries: 2,
+      onResponse: () => {
+        throw new Error('logger failed')
+      },
+    })
+    await expect(maps.places.get('x')).rejects.toThrow('logger failed')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Text and Nearby Search field names', () => {
+  it('take plain names and add the places. prefix', async () => {
+    const { fetch, calls } = mockFetch(() => ({ body: { places: [] } }))
+    const sku: (string | undefined)[] = []
+    const maps = createClient({ key: KEY, fetch, onRequest: (r) => sku.push(r.sku) })
+    await maps.places.searchText({ textQuery: 'misal' }, { fields: ['id', 'displayName.text', 'places.location', 'nextPageToken'] })
+    await maps.places.searchNearby(
+      { locationRestriction: { circle: { center: { latitude: 1, longitude: 2 }, radius: 100 } } },
+      { fields: 'id, rating' },
+    )
+    expect(calls[0].headers['X-Goog-FieldMask']).toBe('places.id,places.displayName.text,places.location,nextPageToken')
+    expect(calls[1].headers['X-Goog-FieldMask']).toBe('places.id,places.rating')
+    expect(sku).toEqual(['Pro', 'Enterprise'])
+  })
+})
+
+describe('skuFor', () => {
+  it('gives the highest tier among the fields', () => {
+    expect(skuFor('get', ['id'])).toBe('Essentials IDs Only')
+    expect(skuFor('get', placeFields)).toBe('Essentials')
+    expect(skuFor('get', 'id,displayName')).toBe('Pro')
+    expect(skuFor('get', ['location', 'rating'])).toBe('Enterprise')
+    expect(skuFor('get', ['location', 'reviews.text'])).toBe('Enterprise + Atmosphere')
+  })
+
+  it('knows Text Search has no Essentials tier and Nearby Search starts at Pro', () => {
+    expect(skuFor('searchText', ['places.id', 'nextPageToken'])).toBe('Essentials IDs Only')
+    expect(skuFor('searchText', ['places.id', 'places.photos'])).toBe('Pro')
+    expect(skuFor('searchText', ['places.formattedAddress'])).toBe('Pro')
+    expect(skuFor('searchNearby', ['places.id'])).toBe('Pro')
+    expect(skuFor('searchNearby', 'places.id,places.priceLevel')).toBe('Enterprise')
+  })
+
+  it('counts unknown fields and the wildcard as the top tier', () => {
+    expect(skuFor('get', ['id', 'someNewField'])).toBe('Enterprise + Atmosphere')
+    expect(skuFor('get', '*')).toBe('Enterprise + Atmosphere')
+    expect(skuFor('searchText', ['places.*'])).toBe('Enterprise + Atmosphere')
   })
 })

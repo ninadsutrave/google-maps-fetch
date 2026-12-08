@@ -186,7 +186,7 @@ describe('request', () => {
       i === 0 ? googleError(503, 'UNAVAILABLE', 'busy') : googleError(403, 'PERMISSION_DENIED', 'API not enabled'),
     )
     await expect(
-      createClient({ key: KEY, fetch }).request({ method: 'GET', url: 'https://solar.googleapis.com/v1/x' }),
+      createClient({ key: KEY, fetch, retries: 1 }).request({ method: 'GET', url: 'https://solar.googleapis.com/v1/x' }),
     ).rejects.toMatchObject({
       status: 403,
       code: 'PERMISSION_DENIED',

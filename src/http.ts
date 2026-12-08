@@ -1,4 +1,30 @@
+import type { PlacesSku } from './sku'
+
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
+
+/** What onRequest is told before each attempt */
+export interface RequestInfo {
+  method: 'GET' | 'POST'
+  /** Without the API key */
+  url: string
+  /** The field mask sent, if any */
+  fields?: string
+  /** 0 for the first attempt, 1 for the first retry, and so on */
+  attempt: number
+  /** The billing tier of the field mask, for places.get, searchText and searchNearby */
+  sku?: PlacesSku
+}
+
+/** What onResponse is told after each attempt */
+export interface ResponseInfo extends RequestInfo {
+  /** HTTP status, or 0 when no response arrived */
+  status: number
+  ok: boolean
+  /** Milliseconds from sending to the end of the response body */
+  duration: number
+  /** Set when the attempt failed; it may still be retried */
+  error?: MapsError
+}
 
 export interface ClientOptions {
   /** Google Maps Platform API key */
@@ -7,10 +33,17 @@ export interface ClientOptions {
   fetch?: FetchLike
   /** Milliseconds before a single attempt is abandoned. Default 10000; 0 waits as long as it takes */
   timeout?: number
-  /** Extra attempts after a network error, timeout, 429 or 5xx. Default 2 */
+  /**
+   * Extra attempts after a network error, timeout, 429 or 5xx. Default 0.
+   * Each retry is a new request: after a timeout Google may already have answered, and billed, the first one.
+   */
   retries?: number
   /** Sent with every request */
   headers?: Record<string, string>
+  /** Called before every attempt, retries included. Throw to stop the request; it isn't sent or retried */
+  onRequest?: (info: RequestInfo) => void
+  /** Called after every attempt, retries included. An error thrown here goes to the caller */
+  onResponse?: (info: ResponseInfo) => void
 }
 
 export interface CallOptions {
@@ -52,6 +85,8 @@ export interface Request {
   fields?: string | string[]
   /** v1 APIs take the key in a header; the older JSON APIs take it in the query string */
   keyIn?: 'header' | 'query'
+  /** Billing tier of the field mask, passed to onRequest and onResponse */
+  sku?: PlacesSku
 }
 
 export type Send = <T>(request: Request, call?: CallOptions) => Promise<T>
@@ -117,13 +152,22 @@ export const retryAfter = (value: string | null): number | undefined => {
   return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now())
 }
 
-export function createTransport({ key, fetch: f = globalThis.fetch, timeout = 10_000, retries = 2, headers = {} }: ClientOptions): Send {
+export function createTransport({
+  key,
+  fetch: f = globalThis.fetch,
+  timeout = 10_000,
+  retries = 0,
+  headers = {},
+  onRequest,
+  onResponse,
+}: ClientOptions): Send {
   if (!key) throw new Error('google-maps-fetch: an API key is required')
   if (typeof f !== 'function') throw new Error('google-maps-fetch: no fetch available; pass one with the fetch option')
 
   return async function send<T>(request: Request, call: CallOptions = {}): Promise<T> {
-    const { method, body, fields, keyIn = 'header' } = request
+    const { method, body, fields, keyIn = 'header', sku } = request
     const url = withQuery(request.url, keyIn === 'query' ? { ...request.query, key } : request.query)
+    const shownUrl = withQuery(request.url, request.query)
     const requestHeaders: Record<string, string> = { ...headers }
     if (keyIn === 'header') requestHeaders['X-Goog-Api-Key'] = key
     if (fields !== undefined) requestHeaders['X-Goog-FieldMask'] = fieldMask(fields)
@@ -132,6 +176,21 @@ export function createTransport({ key, fetch: f = globalThis.fetch, timeout = 10
 
     for (let attempt = 0; ; attempt++) {
       if (call.signal?.aborted) throw call.signal.reason
+      const info: RequestInfo = {
+        method,
+        url: shownUrl,
+        ...(fields !== undefined ? { fields: fieldMask(fields) } : {}),
+        attempt,
+        ...(sku ? { sku } : {}),
+      }
+      onRequest?.(info)
+      const started = Date.now()
+      // set once onResponse has run, so an error it throws reaches the caller instead of counting as a network error
+      let reported = false
+      const report = (status: number, error?: MapsError) => {
+        reported = true
+        onResponse?.({ ...info, status, ok: !error, duration: Date.now() - started, ...(error ? { error } : {}) })
+      }
       const controller = new AbortController()
       let timedOut = false
       const timer =
@@ -155,7 +214,10 @@ export function createTransport({ key, fetch: f = globalThis.fetch, timeout = 10
         })
         const text = await res.text()
         const data = text ? parse(text) : undefined
-        if (res.ok) return data as T
+        if (res.ok) {
+          report(res.status)
+          return data as T
+        }
         // the Routes matrix endpoint answers as an array, errors included; the older JSON APIs put status and error_message at the top
         const payload = (Array.isArray(data) ? data[0] : data) as
           { error?: { message?: string; status?: string }; status?: string; error_message?: string } | undefined
@@ -166,17 +228,19 @@ export function createTransport({ key, fetch: f = globalThis.fetch, timeout = 10
           e?.status ?? payload?.status ?? httpCodes[res.status] ?? 'UNKNOWN',
           data,
         )
+        report(res.status, error)
         if (!retryable.has(res.status)) throw error
         delay = retryAfter(res.headers.get('retry-after'))
         // Google says when to come back; if that's too far off, a retry won't help
         if (delay !== undefined && delay > maxRetryAfter) throw error
       } catch (e) {
-        if (e instanceof MapsError) throw e
+        if (e instanceof MapsError || reported) throw e
         // the caller cancelled: don't retry, rethrow their reason
         if (call.signal?.aborted) throw call.signal.reason
         error = timedOut
           ? new MapsError(`google-maps-fetch: no response within ${ms}ms`, 0, 'TIMEOUT')
           : new MapsError(`google-maps-fetch: ${(e as Error)?.message ?? 'network error'}`, 0, 'NETWORK_ERROR', e)
+        report(0, error)
       } finally {
         clearTimeout(timer)
         call.signal?.removeEventListener('abort', onAbort)
