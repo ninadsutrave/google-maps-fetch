@@ -15,7 +15,22 @@ import type {
 
 const seconds = (t: Date | number) => (typeof t === 'number' ? Math.floor(t) : Math.floor(t.getTime() / 1000))
 
-export function createServices(send: Send) {
+export interface Services {
+  /** Height above sea level for a list of points, or for samples along a path */
+  elevation: (request: ElevationRequest, call?: CallOptions) => Promise<ElevationResult[]>
+  /** The time zone at a place and moment, or undefined when Google has none (ZERO_RESULTS) */
+  timezone: (request: TimeZoneRequest, call?: CallOptions) => Promise<TimeZone | undefined>
+  /** A location from cell towers and Wi-Fi access points */
+  geolocate: (request?: GeolocateRequest, call?: CallOptions) => Promise<GeolocateResponse>
+  roads: {
+    /** Snaps a GPS path to the roads it most likely followed */
+    snap: (request: SnapToRoadsRequest, call?: CallOptions) => Promise<SnappedPoint[]>
+    /** The nearest road segment for each point, independently */
+    nearest: (request: NearestRoadsRequest, call?: CallOptions) => Promise<SnappedPoint[]>
+  }
+}
+
+export function createServices(send: Send): Services {
   /** Height above sea level for a list of points, or for samples along a path */
   const elevation = async (request: ElevationRequest, call?: CallOptions): Promise<ElevationResult[]> => {
     const query =

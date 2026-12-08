@@ -31,9 +31,12 @@ const { routes } = await maps.routes.compute({ origin: 'Paris', destination: 'Am
 npm install google-maps-fetch
 # or
 yarn add google-maps-fetch
+# or, from JSR
+npx jsr add @ninadsutrave/google-maps-fetch
+deno add jsr:@ninadsutrave/google-maps-fetch
 ```
 
-It works with `import` and `require` on Node 20 or later, and in Bun, Deno, Cloudflare Workers and Vercel Edge.
+It works with `import` and `require` on Node 20 or later, and in Bun, Deno, Cloudflare Workers and Vercel Edge. The [JSR package](https://jsr.io/@ninadsutrave/google-maps-fetch) is the same code, published from the TypeScript source.
 
 ### Set up Google Cloud
 
@@ -284,7 +287,7 @@ The client only needs `fetch`, so it runs as is on edge platforms. Keep the key 
 ```ts
 // supabase/functions/place-search/index.ts
 // set the key with: supabase secrets set GOOGLE_MAPS_KEY=...
-import { createClient } from 'npm:google-maps-fetch'
+import { createClient } from 'jsr:@ninadsutrave/google-maps-fetch'
 
 const maps = createClient({ key: Deno.env.get('GOOGLE_MAPS_KEY')! })
 

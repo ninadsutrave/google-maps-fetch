@@ -1,11 +1,22 @@
-import { createAddressValidation } from './addressvalidation'
-import { createGeocoding } from './geocode'
+import { createAddressValidation, type AddressValidation } from './addressvalidation'
+import { createGeocoding, type Geocoding } from './geocode'
 import { createTransport, type CallOptions, type ClientOptions, type Request } from './http'
-import { createPlaces } from './places'
-import { createRoutes } from './routes'
-import { createServices } from './services'
+import { createPlaces, type Places } from './places'
+import { createRoutes, type Routes } from './routes'
+import { createServices, type Services } from './services'
 
-export function createClient(options: ClientOptions) {
+export interface MapsClient extends Services, Geocoding {
+  places: Places
+  routes: Routes
+  addressValidation: AddressValidation
+  /**
+   * Any Google Maps Platform REST endpoint, with the key, field mask, retries, timeouts and errors handled.
+   * The key goes in the X-Goog-Api-Key header, or in the query string with keyIn: 'query' for the older JSON APIs.
+   */
+  request: <T = unknown>(request: Request, call?: CallOptions) => Promise<T>
+}
+
+export function createClient(options: ClientOptions): MapsClient {
   const send = createTransport(options)
   return {
     places: createPlaces(send),
@@ -20,8 +31,6 @@ export function createClient(options: ClientOptions) {
     request: <T = unknown>(request: Request, call?: CallOptions) => send<T>(request, call),
   }
 }
-
-export type MapsClient = ReturnType<typeof createClient>
 
 export {
   MapsError,

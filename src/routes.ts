@@ -43,7 +43,17 @@ const has = (fields: string | string[], field: string) => {
   return list.includes('*') || list.includes(field)
 }
 
-export function createRoutes(send: Send) {
+export interface Routes {
+  /** A route between two places, with optional stops on the way */
+  compute: (request: ComputeRoutesRequest, options?: FieldOptions) => Promise<ComputeRoutesResponse>
+  /** Every origin-destination pair. Elements arrive in no particular order; use originIndex and destinationIndex. */
+  matrix: (
+    request: ComputeRouteMatrixRequest,
+    options?: FieldOptions,
+  ) => Promise<(RouteMatrixElement & { originIndex: number; destinationIndex: number })[]>
+}
+
+export function createRoutes(send: Send): Routes {
   const compute = (
     { origin, destination, intermediates, ...rest }: ComputeRoutesRequest,
     { fields = routeFields, ...call }: FieldOptions = {},
@@ -87,5 +97,3 @@ export function createRoutes(send: Send) {
 
   return { compute, matrix }
 }
-
-export type Routes = ReturnType<typeof createRoutes>

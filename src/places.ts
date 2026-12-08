@@ -32,7 +32,22 @@ export interface PlaceSession {
   get(id: string, options?: FieldOptions & Omit<GetPlaceOptions, 'sessionToken'>): Promise<Place>
 }
 
-export function createPlaces(send: Send) {
+export interface Places {
+  /** Suggestions for what the user has typed so far. Pass sessionToken, or use session() */
+  autocomplete: (request: AutocompleteRequest, options?: FieldOptions) => Promise<AutocompleteResponse>
+  /** Place Details. Default fields: id, formattedAddress, location (Essentials) */
+  get: (id: string, options?: FieldOptions & GetPlaceOptions) => Promise<Place>
+  /** Text Search. Plain field names get the places. prefix */
+  searchText: (request: SearchTextRequest, options?: FieldOptions) => Promise<SearchTextResponse>
+  /** Nearby Search. Plain field names get the places. prefix */
+  searchNearby: (request: SearchNearbyRequest, options?: FieldOptions) => Promise<SearchNearbyResponse>
+  /** A short-lived image URL for a photo name from place.photos[].name */
+  photo: (name: string, options?: CallOptions & { maxWidthPx?: number; maxHeightPx?: number }) => Promise<PhotoMedia>
+  /** Groups autocomplete calls and the details call that follows into one billed session */
+  session: () => PlaceSession
+}
+
+export function createPlaces(send: Send): Places {
   const autocomplete = ({ ...request }: AutocompleteRequest, { fields, ...call }: FieldOptions = {}) =>
     send<AutocompleteResponse>({ method: 'POST', url: `${base}/places:autocomplete`, body: request, fields }, call)
 
@@ -100,5 +115,3 @@ export function createPlaces(send: Send) {
 
   return { autocomplete, get, searchText, searchNearby, photo, session }
 }
-
-export type Places = ReturnType<typeof createPlaces>

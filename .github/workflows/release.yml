@@ -27,7 +27,12 @@ jobs:
       - run: npm install -g npm@latest
       - run: npm ci
       - uses: changesets/action@v1
+        id: changesets
         with:
           publish: npm run release
+          version: npm run version-packages
           title: Version Packages
           commit: Version Packages
+      # the same version on JSR (jsr.io/@ninadsutrave/google-maps-fetch), through the linked repository's OIDC token
+      - if: steps.changesets.outputs.published == 'true'
+        run: npx jsr publish

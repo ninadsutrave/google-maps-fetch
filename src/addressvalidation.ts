@@ -3,7 +3,14 @@ import type { ValidateAddressRequest, ValidateAddressResponse, ValidationConclus
 
 const base = 'https://addressvalidation.googleapis.com/v1'
 
-export function createAddressValidation(send: Send) {
+export interface AddressValidation {
+  /** Checks an address, corrects and completes it where it can, and says how confident it is */
+  validate: (request: ValidateAddressRequest, call?: CallOptions) => Promise<ValidateAddressResponse>
+  /** Tells Google which version of the address was used in the end, for a responseId from validate() */
+  feedback: (request: { responseId: string; conclusion: ValidationConclusion }, call?: CallOptions) => Promise<void>
+}
+
+export function createAddressValidation(send: Send): AddressValidation {
   /** Checks an address, corrects and completes it where it can, and says how confident it is */
   const validate = (request: ValidateAddressRequest, call?: CallOptions) =>
     send<ValidateAddressResponse>({ method: 'POST', url: `${base}:validateAddress`, body: request }, call)

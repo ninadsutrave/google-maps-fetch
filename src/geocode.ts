@@ -15,7 +15,14 @@ const components = (value: GeocodeRequest['components']) =>
         .join('|')
     : value
 
-export function createGeocoding(send: Send) {
+export interface Geocoding {
+  /** Coordinates for an address or a place ID */
+  geocode: (request: GeocodeRequest, call?: CallOptions) => Promise<GeocodeResult[]>
+  /** Addresses for coordinates */
+  reverseGeocode: (request: ReverseGeocodeRequest, call?: CallOptions) => Promise<GeocodeResult[]>
+}
+
+export function createGeocoding(send: Send): Geocoding {
   const run = async (query: Record<string, string | undefined>, call?: CallOptions) =>
     checkStatus(await send<GeocodeBody>({ method: 'GET', url, keyIn: 'query', query }, call), 'Geocoding')?.results ?? []
 

@@ -130,6 +130,9 @@ export interface Response<T> {
   config: Record<string, unknown>
 }
 
+/** What a Client method resolves to: an axios-style response with the legacy status fields */
+type Answer<T> = Promise<Response<ResponseData & T>>
+
 export interface Request<P> {
   params: P & { key: string }
   /** Milliseconds */
@@ -176,15 +179,15 @@ export class Client {
     this.experienceId = options.experienceId ?? []
   }
 
-  setExperienceId(...ids: string[]) {
+  setExperienceId(...ids: string[]): void {
     this.experienceId = ids
   }
 
-  clearExperienceId() {
+  clearExperienceId(): void {
     this.experienceId = []
   }
 
-  getExperienceId() {
+  getExperienceId(): string[] {
     return this.experienceId
   }
 
@@ -252,7 +255,7 @@ export class Client {
     )
   }
 
-  placeAutocomplete(request: Request<PlaceAutocompleteParams>) {
+  placeAutocomplete(request: Request<PlaceAutocompleteParams>): Answer<{ predictions: PlaceAutocompleteResult[] }> {
     return this.call<ResponseData & { predictions: PlaceAutocompleteResult[] }>(request, { predictions: [] }, async (send, call) => {
       const res = await createPlaces(send).autocomplete(autocompleteRequest(request.params), call)
       const predictions = (res.suggestions ?? []).flatMap((s) => (s.placePrediction ? [toPrediction(s.placePrediction)] : []))
@@ -260,7 +263,9 @@ export class Client {
     })
   }
 
-  placeQueryAutocomplete(request: Request<Omit<PlaceAutocompleteParams, 'types' | 'components' | 'strictbounds' | 'origin'>>) {
+  placeQueryAutocomplete(
+    request: Request<Omit<PlaceAutocompleteParams, 'types' | 'components' | 'strictbounds' | 'origin'>>,
+  ): Answer<{ predictions: PlaceAutocompleteResult[] }> {
     return this.call<ResponseData & { predictions: PlaceAutocompleteResult[] }>(request, { predictions: [] }, async (send, call) => {
       const res = await createPlaces(send).autocomplete({ ...autocompleteRequest(request.params), includeQueryPredictions: true }, call)
       const predictions = (res.suggestions ?? []).flatMap((s) => {
@@ -271,7 +276,9 @@ export class Client {
     })
   }
 
-  placeDetails(request: Request<{ place_id: string; fields?: string[]; language?: string; region?: string; sessiontoken?: string }>) {
+  placeDetails(
+    request: Request<{ place_id: string; fields?: string[]; language?: string; region?: string; sessiontoken?: string }>,
+  ): Answer<{ result: LegacyPlace; html_attributions: string[] }> {
     return this.call<ResponseData & { result: LegacyPlace; html_attributions: string[] }>(
       request,
       { result: {}, html_attributions: [] },
@@ -291,7 +298,7 @@ export class Client {
 
   findPlaceFromText(
     request: Request<{ input: string; inputtype: PlaceInputType | string; fields?: string[]; locationbias?: string; language?: string }>,
-  ) {
+  ): Answer<{ candidates: LegacyPlace[] }> {
     return this.call<ResponseData & { candidates: LegacyPlace[] }>(request, { candidates: [] }, async (send, call) => {
       const { input, fields = ['place_id'], locationbias, language } = request.params
       // the legacy API returned the single best match
@@ -309,7 +316,7 @@ export class Client {
     })
   }
 
-  textSearch(request: Request<TextSearchParams>) {
+  textSearch(request: Request<TextSearchParams>): Answer<{ results: LegacyPlace[] }> {
     return this.call<ResponseData & { results: LegacyPlace[] }>(request, { results: [], html_attributions: [] }, async (send, call) => {
       const fields = [...toFields(request.params.fields ?? textSearchFields, 'places.'), 'nextPageToken']
       const body = this.paged(textSearchRequest(request.params), request.params.pagetoken)
@@ -325,7 +332,7 @@ export class Client {
     })
   }
 
-  placesNearby(request: Request<PlacesNearbyParams>) {
+  placesNearby(request: Request<PlacesNearbyParams>): Answer<{ results: LegacyPlace[] }> {
     return this.call<ResponseData & { results: LegacyPlace[] }>(request, { results: [], html_attributions: [] }, async (send, call) => {
       const { pagetoken } = request.params
       const first = pagetoken ? this.pages.get(pagetoken) : undefined
@@ -378,7 +385,9 @@ export class Client {
     return { ...respond(await res.arrayBuffer()), headers: contentType ? { 'content-type': contentType } : {} }
   }
 
-  directions(request: Request<DirectionsParams>) {
+  directions(
+    request: Request<DirectionsParams>,
+  ): Answer<{ routes: DirectionsRoute[]; geocoded_waypoints: unknown[]; available_travel_modes: string[] }> {
     return this.call<ResponseData & { routes: DirectionsRoute[]; geocoded_waypoints: unknown[]; available_travel_modes: string[] }>(
       request,
       { routes: [], geocoded_waypoints: [], available_travel_modes: [] },
@@ -391,7 +400,9 @@ export class Client {
     )
   }
 
-  distancematrix(request: Request<DistanceMatrixParams>) {
+  distancematrix(
+    request: Request<DistanceMatrixParams>,
+  ): Answer<{ origin_addresses: string[]; destination_addresses: string[]; rows: { elements: DistanceMatrixElement[] }[] }> {
     return this.call<
       ResponseData & { origin_addresses: string[]; destination_addresses: string[]; rows: { elements: DistanceMatrixElement[] }[] }
     >(request, { origin_addresses: [], destination_addresses: [], rows: [] }, async (send, call) => {
@@ -401,29 +412,29 @@ export class Client {
     })
   }
 
-  geocode(request: PassthroughRequest) {
+  geocode(request: PassthroughRequest): Answer<{ results: GeocodeResult[] }> {
     return this.passthrough<ResponseData & { results: GeocodeResult[] }>(request, 'https://maps.googleapis.com/maps/api/geocode/json', {
       results: [],
     })
   }
 
-  reverseGeocode(request: PassthroughRequest) {
+  reverseGeocode(request: PassthroughRequest): Answer<{ results: GeocodeResult[] }> {
     return this.passthrough<ResponseData & { results: GeocodeResult[] }>(request, 'https://maps.googleapis.com/maps/api/geocode/json', {
       results: [],
     })
   }
 
-  elevation(request: PassthroughRequest) {
+  elevation(request: PassthroughRequest): Answer<{ results: ElevationResult[] }> {
     return this.passthrough<ResponseData & { results: ElevationResult[] }>(request, 'https://maps.googleapis.com/maps/api/elevation/json', {
       results: [],
     })
   }
 
-  timezone(request: PassthroughRequest) {
+  timezone(request: PassthroughRequest): Answer<Partial<TimeZone>> {
     return this.passthrough<ResponseData & Partial<TimeZone>>(request, 'https://maps.googleapis.com/maps/api/timezone/json', {})
   }
 
-  geolocate(request: PassthroughRequest & { data?: unknown }) {
+  geolocate(request: PassthroughRequest & { data?: unknown }): Answer<Partial<GeolocateResponseSuccess>> {
     return this.passthrough<ResponseData & Partial<GeolocateResponseSuccess>>(
       request,
       'https://www.googleapis.com/geolocation/v1/geolocate',
@@ -433,13 +444,13 @@ export class Client {
     )
   }
 
-  nearestRoads(request: PassthroughRequest) {
+  nearestRoads(request: PassthroughRequest): Answer<{ snappedPoints: SnappedPoint[] }> {
     return this.passthrough<ResponseData & { snappedPoints: SnappedPoint[] }>(request, 'https://roads.googleapis.com/v1/nearestRoads', {
       snappedPoints: [],
     })
   }
 
-  snapToRoads(request: PassthroughRequest) {
+  snapToRoads(request: PassthroughRequest): Answer<{ snappedPoints: SnappedPoint[]; warningMessage?: string }> {
     return this.passthrough<ResponseData & { snappedPoints: SnappedPoint[]; warningMessage?: string }>(
       request,
       'https://roads.googleapis.com/v1/snapToRoads',

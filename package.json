@@ -109,6 +109,7 @@
     "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build && npm run lint:package",
     "changeset": "changeset",
     "release": "npm run build && changeset publish",
+    "version-packages": "changeset version && node scripts/sync-jsr-version.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint:package": "publint"
